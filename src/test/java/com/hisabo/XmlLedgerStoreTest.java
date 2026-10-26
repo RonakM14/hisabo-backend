@@ -28,6 +28,37 @@ class XmlLedgerStoreTest {
   }
 
   @Test
+  void invalidSignedAmountsInXmlAreRejectedWithoutRewritingTheFile() throws Exception {
+    var service = new LedgerService(new XmlLedgerStore(directory.toString()));
+    service.add(2026, input(0, "Refund", "-6.25", "2026-10-24"));
+    Path file = directory.resolve("ledger-2026.xml");
+    String valid = Files.readString(file);
+    assertEquals(
+        new BigDecimal("-6.25"),
+        new XmlLedgerStore(directory.toString())
+            .read(2026)
+            .months()
+            .get(9)
+            .transactions()
+            .getFirst()
+            .amount());
+    for (String invalid :
+        List.of(
+            valid.replace("amount=\"-6.25\"", "amount=\"0.00\""),
+            valid.replace("amount=\"-6.25\"", "amount=\"-0.001\""),
+            valid.replace("amount=\"-6.25\"", "amount=\"-10000000.01\""),
+            valid
+                .replace("type=\"EXPENSE\"", "type=\"INCOME\"")
+                .replace("category=\"FOOD\" account", "category=\"SALARY\" account"))) {
+      Files.writeString(file, invalid);
+      assertThrows(
+          XmlLedgerStore.StorageException.class,
+          () -> new XmlLedgerStore(directory.toString()).read(2026));
+      assertEquals(invalid, Files.readString(file));
+    }
+  }
+
+  @Test
   void survivesRestartWithExactDecimalsAndEscapedXml() throws Exception {
     var store = new XmlLedgerStore(directory.toString());
     var service = new LedgerService(store);

@@ -81,6 +81,8 @@ After upgrading: reload the Maven project in IntelliJ to fetch the [Apache POI E
 
 ## Annual XML storage
 
+Expense amounts may be negative to record refunds. For example, a $100 Food expense and a -$6 refund produce $94 of Food spending. Refunds reduce expenses in their entered month and category, increase net cash flow and budget remaining, and are not income. Category totals may be negative when refunds exceed that month's purchases. Yearly XML stores the signed expense amount; Excel labels it **Refund** and subtracts it from category, monthly, and annual totals. Income must remain positive; zero amounts are rejected. Restart the backend after upgrading to enable refund writes and readback.
+
 Each year is stored in **one XML file**:
 
 ```text

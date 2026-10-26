@@ -38,6 +38,85 @@ class ProfileServiceTest {
   }
 
   @Test
+  void refundsSurviveRestartAndReduceCategoryMonthlyAndAnnualExcelTotals() throws Exception {
+    var service = service();
+    var profile = service.create("Refund workbook");
+    for (var input :
+        List.of(
+            new TransactionInput(
+                0L,
+                Type.INCOME,
+                "Salary",
+                new BigDecimal("1000.00"),
+                "SALARY",
+                Account.CHECKING,
+                LocalDate.of(2026, 10, 1)),
+            new TransactionInput(
+                1L,
+                Type.EXPENSE,
+                "Groceries",
+                new BigDecimal("100.00"),
+                "FOOD",
+                Account.CHECKING,
+                LocalDate.of(2026, 10, 2)),
+            new TransactionInput(
+                2L,
+                Type.EXPENSE,
+                "Refund",
+                new BigDecimal("-6.25"),
+                "FOOD",
+                Account.CHECKING,
+                LocalDate.of(2026, 10, 24)))) {
+      service.add(profile.id(), 2026, input);
+    }
+    var restarted = service();
+    var saved = restarted.year(profile.id(), 2026).months().get(9);
+    assertEquals(new BigDecimal("-6.25"), saved.transactions().getLast().amount());
+    assertEquals(new BigDecimal("1000.00"), saved.budgetSummary().income());
+    assertTrue(restarted.year("default", 2026).months().get(9).transactions().isEmpty());
+    try (var book =
+        new XSSFWorkbook(
+            new ByteArrayInputStream(restarted.download(profile.id(), 2026).bytes()))) {
+      var october = book.getSheet("October");
+      assertEquals("Refund", october.getRow(16).getCell(2).getStringCellValue());
+      assertEquals(-6.25, october.getRow(16).getCell(6).getNumericCellValue());
+      assertEquals(93.75, october.getRow(4).getCell(2).getNumericCellValue());
+      assertEquals(-93.75, october.getRow(4).getCell(3).getNumericCellValue());
+      assertEquals(1000, october.getRow(11).getCell(0).getNumericCellValue());
+      assertEquals(93.75, october.getRow(11).getCell(1).getNumericCellValue());
+      assertEquals(906.25, october.getRow(11).getCell(2).getNumericCellValue());
+      assertEquals(93.75, book.getSheet("Overview").getRow(18).getCell(2).getNumericCellValue());
+    }
+    var refund = saved.transactions().getLast();
+    restarted.edit(
+        profile.id(),
+        2026,
+        refund.id(),
+        new TransactionInput(
+            3L,
+            Type.EXPENSE,
+            "Larger refund",
+            new BigDecimal("-125.50"),
+            "FOOD",
+            Account.CHECKING,
+            refund.date()));
+    try (var book =
+        new XSSFWorkbook(
+            new ByteArrayInputStream(service().download(profile.id(), 2026).bytes()))) {
+      var october = book.getSheet("October");
+      assertEquals(-25.5, october.getRow(4).getCell(2).getNumericCellValue());
+      assertEquals(25.5, october.getRow(4).getCell(3).getNumericCellValue());
+      assertEquals(1025.5, october.getRow(11).getCell(2).getNumericCellValue());
+    }
+    restarted.delete(profile.id(), 2026, refund.id(), 4);
+    try (var book =
+        new XSSFWorkbook(
+            new ByteArrayInputStream(service().download(profile.id(), 2026).bytes()))) {
+      assertEquals(100, book.getSheet("October").getRow(4).getCell(2).getNumericCellValue());
+    }
+  }
+
+  @Test
   void existingDataIsPersonalAndProfilesStaySeparateAfterRestart() throws Exception {
     var legacy = new XmlLedgerStore(root.toString());
     new com.hisabo.service.LedgerService(legacy).add(2026, transaction(0, "Existing record"));

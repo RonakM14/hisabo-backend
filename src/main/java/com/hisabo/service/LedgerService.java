@@ -145,6 +145,7 @@ public class LedgerService {
 
   private static void validate(int year, TransactionInput input) {
     XmlLedgerStore.checkYear(year);
+    com.hisabo.domain.Ledger.validateTransactionAmount(input.type(), input.amount());
     if (input.date().getYear() != year)
       throw new IllegalArgumentException("The transaction date must be in the selected year.");
     if (!BudgetCategories.matchesType(input.category(), input.type()))

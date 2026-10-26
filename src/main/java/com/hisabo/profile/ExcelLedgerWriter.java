@@ -66,7 +66,7 @@ public class ExcelLedgerWriter {
             sheet,
             1,
             0,
-            "Savings = income not assigned to category budgets. "
+            "Savings = income not assigned to category budgets. Refunds are negative expenses. "
                 + (month.budgetOrigin() == BudgetOrigin.CARRIED
                     ? "Budget carried from " + month.budgetSource() + "."
                     : ""));
@@ -163,7 +163,13 @@ public class ExcelLedgerWriter {
           dateCell.setCellStyle(date);
           // Explicit string cells prevent a description beginning with '=' becoming a formula.
           text(sheet, row, 1, tx.description());
-          text(sheet, row, 2, label(tx.type().name()));
+          text(
+              sheet,
+              row,
+              2,
+              tx.type() == Type.EXPENSE && tx.amount().signum() < 0
+                  ? "Refund"
+                  : label(tx.type().name()));
           text(
               sheet,
               row,

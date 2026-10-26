@@ -99,11 +99,28 @@ public final class Ledger {
       @NotNull @PositiveOrZero Long revision,
       @NotNull Type type,
       @NotBlank @Size(max = 120) String description,
-      @NotNull @DecimalMin("0.01") @DecimalMax("10000000.00") @Digits(integer = 8, fraction = 2)
+      @NotNull
+          @DecimalMin("-10000000.00")
+          @DecimalMax("10000000.00")
+          @Digits(integer = 8, fraction = 2)
           BigDecimal amount,
       @NotNull String category,
       @NotNull Account account,
       @NotNull LocalDate date) {}
+
+  /** Negative expenses are refunds in the same category, not additional income. */
+  public static void validateTransactionAmount(Type type, BigDecimal amount) {
+    if (type == null || amount == null)
+      throw new IllegalArgumentException("Transaction type and amount are required.");
+    if (amount.signum() == 0)
+      throw new IllegalArgumentException("Transaction amount cannot be zero.");
+    if (type == Type.INCOME && amount.signum() < 0)
+      throw new IllegalArgumentException(
+          "Income must be positive. For a refund, choose Expense and enter a negative amount.");
+    if (amount.scale() > 2 || amount.abs().compareTo(new BigDecimal("10000000.00")) > 0)
+      throw new IllegalArgumentException(
+          "Amount must be within $10,000,000 and have at most two decimal places.");
+  }
 
   public record BudgetInput(
       @NotNull @PositiveOrZero Long revision,

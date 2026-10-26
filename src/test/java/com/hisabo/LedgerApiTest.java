@@ -55,8 +55,7 @@ class LedgerApiTest {
     assertEquals(200, request("POST", "/years/2027/transactions", valid).statusCode());
     assertEquals(409, request("POST", "/years/2027/transactions", valid).statusCode());
     assertEquals(
-        400,
-        request("POST", "/years/2027/transactions", valid.replace("14.25", "-1")).statusCode());
+        400, request("POST", "/years/2027/transactions", valid.replace("14.25", "0")).statusCode());
     assertEquals(
         400,
         request("POST", "/years/2027/transactions", valid.replace("14.25", "0.001")).statusCode());
@@ -68,6 +67,63 @@ class LedgerApiTest {
     assertEquals(200, read.statusCode());
     assertTrue(read.body().contains("API lunch"));
     assertTrue(Files.readString(directory.resolve("ledger-2027.xml")).contains("amount=\"14.25\""));
+  }
+
+  @Test
+  void refundsCanBeCreatedEditedAndDeletedButInvalidAmountsCannotBeSaved() throws Exception {
+    var mapper = new tools.jackson.databind.ObjectMapper();
+    var profile = request("POST", "/profiles", "{\"name\":\"Refund API\"}");
+    String path =
+        "/profiles/" + mapper.readTree(profile.body()).get("id").asString() + "/years/2026";
+    String refund =
+        """
+        {"revision":0,"type":"EXPENSE","description":"Returned purchase","amount":-6.25,"category":"FOOD","account":"CHECKING","date":"2026-10-24"}
+        """;
+    for (String invalid :
+        new String[] {
+          refund.replace("-6.25", "0"),
+          refund.replace("-6.25", "-0.001"),
+          refund.replace("-6.25", "-10000000.01"),
+          refund.replace("-6.25", "10000000.01"),
+          refund.replace("EXPENSE", "INCOME").replace("FOOD", "SALARY")
+        }) assertEquals(400, request("POST", path + "/transactions", invalid).statusCode());
+    var added = request("POST", path + "/transactions", refund);
+    assertEquals(200, added.statusCode(), added.body());
+    String id =
+        mapper
+            .readTree(added.body())
+            .get("months")
+            .get(9)
+            .get("transactions")
+            .get(0)
+            .get("id")
+            .asString();
+    var read = mapper.readTree(request("GET", path, null).body());
+    assertEquals(
+        -6.25, read.get("months").get(9).get("transactions").get(0).get("amount").asDouble());
+    assertEquals(0, read.get("months").get(9).get("budgetSummary").get("income").asDouble());
+    assertEquals(409, request("POST", path + "/transactions", refund).statusCode());
+    String edit =
+        refund
+            .replace("\"revision\":0", "\"revision\":1")
+            .replace("-6.25", "-12.50")
+            .replace("2026-10-24", "2026-11-01");
+    var edited = request("PUT", path + "/transactions/" + id, edit);
+    assertEquals(200, edited.statusCode(), edited.body());
+    var result = mapper.readTree(request("GET", path, null).body());
+    assertEquals(0, result.get("months").get(9).get("transactions").size());
+    assertEquals(
+        -12.5, result.get("months").get(10).get("transactions").get(0).get("amount").asDouble());
+    assertEquals(
+        200, request("DELETE", path + "/transactions/" + id + "?revision=2", null).statusCode());
+    assertEquals(
+        0,
+        mapper
+            .readTree(request("GET", path, null).body())
+            .get("months")
+            .get(10)
+            .get("transactions")
+            .size());
   }
 
   @Test

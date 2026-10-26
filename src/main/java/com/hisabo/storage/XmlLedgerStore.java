@@ -230,7 +230,7 @@ public class XmlLedgerStore {
         for (Element budget : children(single(month, "budgets"), "budget")) {
           String category = budget.getAttribute("category");
           if (!com.hisabo.profile.BudgetCategories.isExpenseId(category)
-              || budgets.put(category, amount(budget.getAttribute("amount"), false)) != null)
+              || budgets.put(category, budgetAmount(budget.getAttribute("amount"))) != null)
             throw new IllegalArgumentException("Invalid budget category");
         }
         if (root.getAttribute("schemaVersion").equals("1")
@@ -240,6 +240,8 @@ public class XmlLedgerStore {
         for (Element tx : children(single(month, "transactions"), "transaction")) {
           UUID id = UUID.fromString(tx.getAttribute("id"));
           Type type = Type.valueOf(tx.getAttribute("type"));
+          BigDecimal transactionAmount = new BigDecimal(tx.getAttribute("amount"));
+          com.hisabo.domain.Ledger.validateTransactionAmount(type, transactionAmount);
           String category = tx.getAttribute("category");
           LocalDate date = LocalDate.parse(tx.getAttribute("date"));
           String description = single(tx, "description").getTextContent();
@@ -255,7 +257,7 @@ public class XmlLedgerStore {
                   id,
                   type,
                   description,
-                  amount(tx.getAttribute("amount"), true),
+                  transactionAmount.setScale(2),
                   category,
                   Account.valueOf(tx.getAttribute("account")),
                   date,
@@ -296,11 +298,10 @@ public class XmlLedgerStore {
     }
   }
 
-  private static BigDecimal amount(String value, boolean positive) {
+  private static BigDecimal budgetAmount(String value) {
     BigDecimal n = new BigDecimal(value);
     if (n.scale() > 2
         || n.compareTo(BigDecimal.ZERO) < 0
-        || (positive && n.signum() == 0)
         || n.compareTo(new BigDecimal("10000000")) > 0)
       throw new IllegalArgumentException("Invalid amount");
     return n.setScale(2);
