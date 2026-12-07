@@ -97,13 +97,20 @@ class MortgageEscrowTest {
             List.of(new OneTimePayment(UUID.randomUUID(), LocalDate.of(2026, 11, 1), n("100"))),
             entries());
     var result = MortgageCalculator.analyze(loan, plan, List.of());
-    // 1,200 - (110 - 12 interest) - 10 monthly extra - 100 one-time principal.
-    assertEquals(n("992.00"), result.housing().months().getFirst().balance());
+    // Nov 1 principal reduces the monthly interest base before Nov 30: 1,100 × 1% = 11.00.
+    assertEquals(n("991.00"), result.housing().months().getFirst().balance());
     assertEquals(n("280.00"), result.housing().months().getFirst().totalPayment());
-    for (int i = 0; i < result.housing().months().size(); i++)
-      assertEquals(
-          result.accelerated().payments().get(i).balance(),
-          result.housing().months().get(i).balance());
+    for (var month : result.housing().months()) {
+      var last =
+          result.accelerated().payments().stream()
+              .filter(
+                  p ->
+                      java.time.YearMonth.from(p.date())
+                          .equals(java.time.YearMonth.from(month.date())))
+              .toList()
+              .getLast();
+      assertEquals(last.balance(), month.balance());
+    }
   }
 
   @Test
@@ -137,9 +144,9 @@ class MortgageEscrowTest {
             entries());
     var result = MortgageCalculator.analyze(loan(), accelerated, List.of());
     assertEquals(1, result.housing().months().size());
-    assertEquals(n("1260.00"), result.housing().totalPayments());
-    assertEquals(n("60.00"), result.housing().escrowTotal());
-    assertEquals(n("1100.00"), result.housing().months().getFirst().extraPrincipal());
+    assertEquals(n("1200.00"), result.housing().totalPayments());
+    assertEquals(n("0.00"), result.housing().escrowTotal());
+    assertEquals(n("1200.00"), result.housing().months().getFirst().extraPrincipal());
     assertEquals(n("0.00"), result.housing().months().getFirst().balance());
     assertEquals(n("0.00"), result.interestSaved());
     assertEquals(before.baseline(), result.baseline());
@@ -241,7 +248,7 @@ class MortgageEscrowTest {
     Path file = root.resolve("mortgage.xml");
     String old =
         Files.readString(file)
-            .replace("schemaVersion=\"4\"", "schemaVersion=\"2\"")
+            .replace("schemaVersion=\"5\"", "schemaVersion=\"2\"")
             .replace("<escrowChanges/>", "");
     Files.writeString(file, old);
     var loaded = store.read(root);

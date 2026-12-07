@@ -48,22 +48,27 @@ public final class MortgageEscrow {
   }
 
   public static HousingProjection project(Loan loan, Scenario scenario, Schedule schedule) {
-    var rows = new ArrayList<HousingMonth>();
+    var monthly = new TreeMap<String, HousingMonth>();
     var annual = new TreeMap<Integer, HousingYear>();
     BigDecimal escrowTotal = ZERO, total = ZERO;
     for (var payment : schedule.payments()) {
-      var source = source(scenario.escrowEntries(), YearMonth.from(payment.date()).toString());
+      String month = YearMonth.from(payment.date()).toString();
+      var source = source(scenario.escrowEntries(), month);
       BigDecimal escrow =
-          MortgageCalculator.cents(source == null ? loan.monthlyEscrow() : source.amount());
+          payment.number() > 0
+              ? MortgageCalculator.cents(source == null ? loan.monthlyEscrow() : source.amount())
+              : ZERO;
       BigDecimal regular = payment.payment().subtract(payment.extraPrincipal());
       BigDecimal housing = payment.payment().add(escrow);
-      rows.add(
+      var prior = monthly.get(month);
+      monthly.put(
+          month,
           new HousingMonth(
               payment.date(),
-              regular,
-              payment.extraPrincipal(),
-              escrow,
-              housing,
+              regular.add(prior == null ? ZERO : prior.principalAndInterest()),
+              payment.extraPrincipal().add(prior == null ? ZERO : prior.extraPrincipal()),
+              escrow.add(prior == null ? ZERO : prior.escrow()),
+              housing.add(prior == null ? ZERO : prior.totalPayment()),
               payment.balance(),
               source == null ? null : source.month(),
               source == null ? null : source.scope()));
@@ -75,26 +80,66 @@ public final class MortgageEscrow {
           year,
           new HousingYear(
               year,
-              previous.payments() + 1,
+              previous.payments() + (payment.number() > 0 ? 1 : 0),
               previous.principalAndInterest().add(regular),
               previous.extraPrincipal().add(payment.extraPrincipal()),
               previous.escrow().add(escrow),
               previous.totalPayment().add(housing)));
     }
     return new HousingProjection(
-        escrowTotal, total, List.copyOf(rows), List.copyOf(annual.values()));
+        escrowTotal, total, List.copyOf(monthly.values()), List.copyOf(annual.values()));
   }
 
-  /** Older clients omit this new field. Preserve the saved schedule in that case. */
+  /** Older clients omit monthly schedules. Preserve each omitted schedule independently. */
   public static Scenario preserveOmitted(Scenario input, Scenario saved) {
-    return input.escrowChanges() != null
-        ? input
-        : new Scenario(
-            input.monthlyExtra(),
-            input.extraStartMonth(),
-            input.oneTimeExtra(),
-            input.oneTimeMonth(),
-            input.oneTimePayments(),
-            saved.escrowEntries());
+    return new Scenario(
+        input.monthlyExtra(),
+        input.extraStartMonth(),
+        input.oneTimeExtra(),
+        input.oneTimeMonth(),
+        input.oneTimePayments(),
+        input.escrowChanges() == null ? saved.escrowEntries() : input.escrowEntries(),
+        input.extraPrincipalOverrides() == null
+            ? saved.principalOverrides()
+            : input.principalOverrides());
+  }
+
+  /** API clients may add dated extras without updating an unchanged combined monthly total. */
+  public static Scenario syncDatedChanges(
+      Loan savedLoan, Scenario saved, Loan loan, Scenario input) {
+    if (savedLoan == null) return input;
+    var before = datedTotals(savedLoan, saved);
+    var after = datedTotals(loan, input);
+    var oldOverrides = new java.util.HashMap<String, BigDecimal>();
+    for (var entry : saved.principalOverrides()) oldOverrides.put(entry.month(), entry.amount());
+    var adjusted =
+        input.principalOverrides().stream()
+            .map(
+                entry -> {
+                  BigDecimal prior = oldOverrides.get(entry.month());
+                  BigDecimal oldDated = before.getOrDefault(entry.month(), ZERO);
+                  BigDecimal newDated = after.getOrDefault(entry.month(), ZERO);
+                  if (prior == null
+                      || entry.amount().compareTo(prior) != 0
+                      || oldDated.compareTo(newDated) == 0) return entry;
+                  return new PrincipalOverride(
+                      entry.month(), prior.subtract(oldDated).max(ZERO).add(newDated));
+                })
+            .toList();
+    return new Scenario(
+        input.monthlyExtra(),
+        input.extraStartMonth(),
+        input.oneTimeExtra(),
+        input.oneTimeMonth(),
+        input.oneTimePayments(),
+        input.escrowEntries(),
+        adjusted);
+  }
+
+  private static java.util.Map<String, BigDecimal> datedTotals(Loan loan, Scenario scenario) {
+    var totals = new java.util.HashMap<String, BigDecimal>();
+    for (var item : MortgageCalculator.oneTimePayments(loan, scenario))
+      totals.merge(YearMonth.from(item.date()).toString(), item.amount(), BigDecimal::add);
+    return totals;
   }
 }

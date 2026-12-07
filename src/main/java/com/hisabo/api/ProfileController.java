@@ -30,6 +30,11 @@ public class ProfileController {
     return profiles.profiles();
   }
 
+  @PostMapping("/demo")
+  public Profile demo() {
+    return profiles.createDemo();
+  }
+
   @PostMapping(consumes = "application/json")
   public Profile create(@Valid @RequestBody CreateInput input) {
     return profiles.create(input.name(), input.template());
@@ -38,6 +43,21 @@ public class ProfileController {
   @PutMapping(value = "/{profileId}", consumes = "application/json")
   public Profile rename(@PathVariable String profileId, @Valid @RequestBody NameInput input) {
     return profiles.rename(profileId, input.name());
+  }
+
+  @GetMapping("/deleted")
+  public List<Profile> deleted() {
+    return profiles.deletedProfiles();
+  }
+
+  @DeleteMapping(value = "/{profileId}", consumes = "application/json")
+  public List<Profile> delete(@PathVariable String profileId, @Valid @RequestBody NameInput input) {
+    return profiles.deleteProfile(profileId, input.name());
+  }
+
+  @PostMapping("/{profileId}/restore")
+  public Profile restore(@PathVariable String profileId) {
+    return profiles.restoreProfile(profileId);
   }
 
   @GetMapping("/{profileId}/years")
@@ -74,6 +94,23 @@ public class ProfileController {
       @PathVariable UUID id,
       @RequestParam @Min(0) long revision) {
     return profiles.delete(profileId, year, id, revision);
+  }
+
+  @PostMapping("/{profileId}/years/{year}/transactions/{id}/restore")
+  public ProfileYear restoreTransaction(
+      @PathVariable String profileId,
+      @PathVariable int year,
+      @PathVariable UUID id,
+      @RequestParam @Min(0) long revision) {
+    return profiles.restoreTransaction(profileId, year, id, revision);
+  }
+
+  @PutMapping("/{profileId}/years/{year}/transactions/review")
+  public ProfileYear reviewTransactions(
+      @PathVariable String profileId,
+      @PathVariable int year,
+      @Valid @RequestBody ReviewInput input) {
+    return profiles.reviewTransactions(profileId, year, input);
   }
 
   @PutMapping(

@@ -79,7 +79,8 @@ public class XmlLedgerStore {
                   previous.currency(),
                   previous.revision() + 1,
                   changed.demo(),
-                  carryForward(changed).months());
+                  carryForward(changed).months(),
+                  changed.deletedTransactions());
           writeAtomic(next);
           return next;
         });
@@ -119,7 +120,12 @@ public class XmlLedgerStore {
     if (resolved.months().equals(previous.months())) return previous;
     Year next =
         new Year(
-            year, previous.currency(), previous.revision() + 1, previous.demo(), resolved.months());
+            year,
+            previous.currency(),
+            previous.revision() + 1,
+            previous.demo(),
+            resolved.months(),
+            previous.deletedTransactions());
     writeAtomic(next);
     return next;
   }
@@ -196,7 +202,13 @@ public class XmlLedgerStore {
             null);
       } else months.add(month);
     }
-    return new Year(year.year(), year.currency(), year.revision(), year.demo(), months);
+    return new Year(
+        year.year(),
+        year.currency(),
+        year.revision(),
+        year.demo(),
+        months,
+        year.deletedTransactions());
   }
 
   private Year readUnlocked(int year) {
@@ -220,6 +232,7 @@ public class XmlLedgerStore {
       long revision = Long.parseLong(root.getAttribute("revision"));
       if (revision < 0) throw new IllegalArgumentException("Invalid revision");
       List<Month> months = new ArrayList<>();
+      List<Transaction> deleted = new ArrayList<>();
       Set<Integer> seenMonths = new HashSet<>();
       Set<UUID> ids = new HashSet<>();
       for (Element month : children(root, "month")) {
@@ -252,17 +265,24 @@ public class XmlLedgerStore {
               || description.isBlank()
               || description.length() > 120)
             throw new IllegalArgumentException("Invalid transaction");
-          transactions.add(
-              new Transaction(
-                  id,
-                  type,
-                  description,
-                  transactionAmount.setScale(2),
-                  category,
-                  Account.valueOf(tx.getAttribute("account")),
-                  date,
-                  Instant.parse(tx.getAttribute("createdAt")),
-                  Instant.parse(tx.getAttribute("updatedAt"))));
+          (Boolean.parseBoolean(tx.getAttribute("deleted")) ? deleted : transactions)
+              .add(
+                  new Transaction(
+                      id,
+                      type,
+                      description,
+                      transactionAmount.setScale(2),
+                      category,
+                      Account.valueOf(tx.getAttribute("account")),
+                      date,
+                      Instant.parse(tx.getAttribute("createdAt")),
+                      Instant.parse(tx.getAttribute("updatedAt")),
+                      children(tx, "notes").stream()
+                          .findFirst()
+                          .map(Element::getTextContent)
+                          .orElse(""),
+                      tx.getAttribute("tags"),
+                      Boolean.parseBoolean(tx.getAttribute("reviewed"))));
         }
         String originText = month.getAttribute("budgetOrigin");
         BudgetOrigin origin =
@@ -287,7 +307,7 @@ public class XmlLedgerStore {
       if (months.size() != 12) throw new IllegalArgumentException("Expected twelve months");
       months.sort(Comparator.comparingInt(Month::number));
       return new Year(
-          year, "USD", revision, Boolean.parseBoolean(root.getAttribute("demo")), months);
+          year, "USD", revision, Boolean.parseBoolean(root.getAttribute("demo")), months, deleted);
     } catch (Exception e) {
       throw new StorageException(
           "The XML for "
@@ -349,7 +369,15 @@ public class XmlLedgerStore {
                   budget.getValue().setScale(2).toPlainString()));
         }
         Element transactions = append(document, node, "transactions");
-        for (Transaction tx : month.transactions()) {
+        List<Transaction> stored = new ArrayList<>(month.transactions());
+        var deleted =
+            year.deletedTransactions().stream()
+                .filter(tx -> tx.date().getMonthValue() == month.number())
+                .toList();
+        stored.addAll(deleted);
+        Set<UUID> deletedIds = new HashSet<>();
+        deleted.forEach(tx -> deletedIds.add(tx.id()));
+        for (Transaction tx : stored) {
           Element t = append(document, transactions, "transaction");
           attrs(
               t,
@@ -371,6 +399,10 @@ public class XmlLedgerStore {
                   "updatedAt",
                   tx.updatedAt().toString()));
           append(document, t, "description").setTextContent(tx.description());
+          if (!tx.notes().isBlank()) append(document, t, "notes").setTextContent(tx.notes());
+          if (!tx.tags().isBlank()) t.setAttribute("tags", tx.tags());
+          if (tx.reviewed()) t.setAttribute("reviewed", "true");
+          if (deletedIds.contains(tx.id())) t.setAttribute("deleted", "true");
         }
       }
       TransformerFactory factory = TransformerFactory.newInstance();

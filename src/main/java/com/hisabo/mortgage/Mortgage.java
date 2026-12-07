@@ -43,11 +43,14 @@ public final class Mortgage {
           BigDecimal oneTimeExtra,
       @Pattern(regexp = "\\d{4}-\\d{2}") String oneTimeMonth,
       @Size(max = 500) List<@NotNull @Valid OneTimePayment> oneTimePayments,
-      @Size(max = 1200) List<@NotNull @Valid EscrowChange> escrowChanges) {
+      @Size(max = 1200) List<@NotNull @Valid EscrowChange> escrowChanges,
+      @Size(max = 600) List<@NotNull @Valid PrincipalOverride> extraPrincipalOverrides) {
     public Scenario {
       oneTimeExtra = oneTimeExtra == null ? BigDecimal.ZERO : oneTimeExtra;
       oneTimePayments = oneTimePayments == null ? List.of() : List.copyOf(oneTimePayments);
       if (escrowChanges != null) escrowChanges = List.copyOf(escrowChanges);
+      if (extraPrincipalOverrides != null)
+        extraPrincipalOverrides = List.copyOf(extraPrincipalOverrides);
     }
 
     public Scenario(
@@ -57,6 +60,27 @@ public final class Mortgage {
         String oneTimeMonth,
         List<OneTimePayment> oneTimePayments) {
       this(monthlyExtra, extraStartMonth, oneTimeExtra, oneTimeMonth, oneTimePayments, List.of());
+    }
+
+    public Scenario(
+        BigDecimal monthlyExtra,
+        String extraStartMonth,
+        BigDecimal oneTimeExtra,
+        String oneTimeMonth,
+        List<OneTimePayment> oneTimePayments,
+        List<EscrowChange> escrowChanges) {
+      this(
+          monthlyExtra,
+          extraStartMonth,
+          oneTimeExtra,
+          oneTimeMonth,
+          oneTimePayments,
+          escrowChanges,
+          null);
+    }
+
+    public List<PrincipalOverride> principalOverrides() {
+      return extraPrincipalOverrides == null ? List.of() : extraPrincipalOverrides;
     }
 
     public List<EscrowChange> escrowEntries() {
@@ -75,6 +99,11 @@ public final class Mortgage {
       return new Scenario(BigDecimal.ZERO, null, BigDecimal.ZERO, null);
     }
   }
+
+  public record PrincipalOverride(
+      @NotNull @Pattern(regexp = "\\d{4}-\\d{2}") String month,
+      @NotNull @DecimalMin("0") @DecimalMax("100000000") @Digits(integer = 9, fraction = 2)
+          BigDecimal amount) {}
 
   public enum EscrowScope {
     FROM_MONTH,
@@ -246,5 +275,7 @@ public final class Mortgage {
       boolean supportsMonthlyEscrow,
       HomeSale homeSale,
       HomeSaleEstimate homeSaleEstimate,
-      boolean supportsHomeSale) {}
+      boolean supportsHomeSale,
+      boolean supportsMonthlyPrincipal,
+      boolean supportsActualPaymentDates) {}
 }

@@ -50,7 +50,7 @@ public final class MortgageWorkbook {
       else {
         Loan l = plan.loan();
         Scenario s = plan.scenario();
-        Analysis a = MortgageCalculator.analyze(l, s, plan.improvements());
+        Analysis a = MortgageCalculator.analyze(plan.loan(), plan.scenario(), plan.improvements());
         headers(
             overview,
             4,
@@ -129,8 +129,8 @@ public final class MortgageWorkbook {
             payments,
             2,
             0,
-            "Modeled after the regular payment and monthly extra on the next scheduled due date."
-                + " Amounts are capped at principal remaining.");
+            "Principal applies on the entered date. Regular interest uses remaining principal times"
+                + " the effective monthly rate. Amounts are capped at principal remaining.");
         headers(
             payments,
             4,
@@ -158,6 +158,24 @@ public final class MortgageWorkbook {
         payments.createFreezePane(2, 5);
         payments.setAutoFilter(new CellRangeAddress(4, Math.max(5, paymentRow - 1), 0, 6));
         escrowSheets(book, a.housing(), s, header, money, date);
+        if (!s.principalOverrides().isEmpty()) {
+          Sheet overrides = book.createSheet("Principal overrides");
+          title(overrides, "Monthly extra-principal totals · edit in Hisabo", header, 2);
+          text(
+              overrides,
+              2,
+              0,
+              "Replaces recurring and one-time extras for this month only; capped at remaining"
+                  + " principal.");
+          headers(overrides, 3, header, "Month", "Extra principal total", "Applies to");
+          int r = 4;
+          for (var item : s.principalOverrides()) {
+            text(overrides, r, 0, item.month());
+            value(overrides, r, 1, item.amount(), money, date);
+            text(overrides, r++, 2, "This month only");
+          }
+          overrides.createFreezePane(1, 4);
+        }
       }
       if (plan.homeSale() != null) homeSaleSheet(book, plan, header, money, date);
       Sheet costs = book.createSheet("Home improvements");

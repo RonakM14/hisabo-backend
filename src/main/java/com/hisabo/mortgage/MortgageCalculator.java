@@ -42,7 +42,14 @@ public final class MortgageCalculator {
                 loan,
                 payment,
                 rate,
-                new Scenario(scenario.monthlyExtra(), scenario.extraStartMonth(), ZERO, null),
+                new Scenario(
+                    scenario.monthlyExtra(),
+                    scenario.extraStartMonth(),
+                    ZERO,
+                    null,
+                    List.of(),
+                    scenario.escrowEntries(),
+                    withoutDatedOverrides(loan, scenario)),
                 new ArrayList<>());
     var impact =
         new OneTimeImpact(
@@ -61,10 +68,9 @@ public final class MortgageCalculator {
         "Projection from the stated balance after a monthly payment; the next full monthly payment"
             + " is one month later. The rate and scheduled payment stay fixed.");
     notes.add(
-        "Dated one-time payments are modeled on the next scheduled payment date on or after the"
-            + " entered date, after the regular payment and monthly extra. This monthly estimate"
-            + " does not model daily interest. Payments are capped at the remaining principal;"
-            + " lender posting rules may differ.");
+        "Dated one-time payments reduce principal on their entered date. Undated monthly totals"
+            + " apply at month-end. Regular interest equals the remaining principal before the"
+            + " scheduled payment multiplied by the effective monthly rate, rounded to cents.");
     notes.add(
         "One-time payment savings compare with the same plan including monthly extras, but without"
             + " one-time payments. The interest rate stays unchanged. Do not re-enter payments"
@@ -77,10 +83,15 @@ public final class MortgageCalculator {
             + " payoff dates. Housing totals cover scheduled payments from the balance snapshot"
             + " through payoff, not recorded payment history. Taxes and insurance may continue"
             + " after payoff; they are not treated as savings.");
+    if (!scenario.principalOverrides().isEmpty())
+      notes.add(
+          "Edited monthly extra-principal totals replace recurring and one-time extras for that"
+              + " month only. The one-time comparison removes dated payments and their share of"
+              + " edited monthly totals, while keeping the undated remainder and recurring plan.");
     if (paymentResults.stream().anyMatch(p -> p.status() == PaymentStatus.NOT_APPLIED))
       notes.add(
-          "One or more one-time payments are not applied because the mortgage is already paid off"
-              + " at their modeled application date.");
+          "One or more one-time payments are not applied because the mortgage is paid off or that"
+              + " month's edited extra-principal total limits them.");
     if (scenario.monthlyExtra().signum() > 0
         && YearMonth.parse(scenario.extraStartMonth())
             .isAfter(YearMonth.from(accelerated.payoffDate())))
@@ -89,11 +100,11 @@ public final class MortgageCalculator {
         payment,
         housing.months().isEmpty()
             ? ZERO
-            : housing
-                .months()
-                .getFirst()
-                .principalAndInterest()
-                .add(housing.months().getFirst().escrow()),
+            : housing.months().stream()
+                .filter(m -> m.principalAndInterest().signum() > 0)
+                .findFirst()
+                .map(m -> m.principalAndInterest().add(m.escrow()))
+                .orElse(ZERO),
         baseline,
         accelerated,
         baseline.interest().subtract(accelerated.interest()),
@@ -104,89 +115,175 @@ public final class MortgageCalculator {
         notes);
   }
 
+  // Removing dated payments must also remove their share of an edited combined total.
+  // Otherwise the comparison silently pays the same money again at month-end.
+  private static List<PrincipalOverride> withoutDatedOverrides(Loan loan, Scenario scenario) {
+    var dated = new HashMap<String, BigDecimal>();
+    for (var item : oneTimePayments(loan, scenario))
+      dated.merge(YearMonth.from(item.date()).toString(), item.amount(), BigDecimal::add);
+    return scenario.principalOverrides().stream()
+        .map(
+            item ->
+                new PrincipalOverride(
+                    item.month(),
+                    item.amount().subtract(dated.getOrDefault(item.month(), ZERO)).max(ZERO)))
+        .toList();
+  }
+
+  private static final class Event {
+    int regularNumber;
+    BigDecimal monthly = ZERO;
+    final List<OneTimePayment> dated = new ArrayList<>();
+  }
+
   private static Schedule schedule(
       Loan loan,
       BigDecimal payment,
       BigDecimal rate,
       Scenario scenario,
       List<OneTimePaymentResult> results) {
-    var rows = new ArrayList<Payment>();
-    BigDecimal balance = cents(loan.balance()), interestTotal = ZERO, paid = ZERO, extras = ZERO;
+    var events = new TreeMap<LocalDate, Event>();
+    var overrides = new HashMap<String, BigDecimal>();
+    var monthlyParts = new HashMap<String, BigDecimal>();
+    var datedTotals = new HashMap<String, BigDecimal>();
+    var oneTime = oneTimePayments(loan, scenario);
+    for (var item : oneTime)
+      datedTotals.merge(YearMonth.from(item.date()).toString(), item.amount(), BigDecimal::add);
+    for (var item : scenario.principalOverrides()) overrides.put(item.month(), item.amount());
     YearMonth start =
         scenario.monthlyExtra().signum() > 0 ? YearMonth.parse(scenario.extraStartMonth()) : null;
-    List<OneTimePayment> oneTime = oneTimePayments(loan, scenario);
-    int nextOneTime = 0;
-    for (int n = 1; balance.signum() > 0 && n <= 600; n++) {
+    // Recurring extras keep their regular due date. An edited combined monthly total
+    // retains dated entries and puts its undated remainder at month-end.
+    for (int n = 1; n <= 600; n++) {
       LocalDate date = loan.balanceDate().plusMonths(n);
-      BigDecimal interest = cents(balance.multiply(rate));
-      BigDecimal regular =
-          loan.paymentMode() == PaymentMode.TERM && n == loan.remainingMonths()
-              ? balance.add(interest)
-              : payment.min(balance.add(interest));
-      BigDecimal principal = regular.subtract(interest);
-      BigDecimal requested = ZERO;
-      if (start != null && !YearMonth.from(date).isBefore(start))
-        requested = requested.add(scenario.monthlyExtra());
-      BigDecimal extra = cents(requested).min(balance.subtract(principal));
-      BigDecimal opening = balance;
-      balance = balance.subtract(principal).subtract(extra);
-      while (nextOneTime < oneTime.size() && !oneTime.get(nextOneTime).date().isAfter(date)) {
-        var item = oneTime.get(nextOneTime++);
-        BigDecimal applied = cents(item.amount()).min(balance);
+      var event = events.computeIfAbsent(date, ignored -> new Event());
+      event.regularNumber = n;
+      String month = YearMonth.from(date).toString();
+      if (!overrides.containsKey(month) && start != null && !YearMonth.from(date).isBefore(start))
+        event.monthly = scenario.monthlyExtra();
+    }
+    for (var item : scenario.principalOverrides()) {
+      String month = item.month();
+      BigDecimal remainder =
+          item.amount().subtract(datedTotals.getOrDefault(month, ZERO)).max(ZERO);
+      monthlyParts.put(month, remainder);
+      events.computeIfAbsent(YearMonth.parse(month).atEndOfMonth(), ignored -> new Event())
+              .monthly =
+          remainder;
+    }
+    for (var item : oneTime)
+      events.computeIfAbsent(item.date(), ignored -> new Event()).dated.add(item);
+    var usedDated = new HashMap<String, BigDecimal>();
+    var rows = new ArrayList<Payment>();
+    BigDecimal balance = cents(loan.balance()),
+        interestTotal = ZERO,
+        paid = ZERO,
+        extras = ZERO,
+        accrued = BigDecimal.ZERO;
+    LocalDate previous = loan.balanceDate(), payoff = loan.balanceDate();
+    int period = 1, elapsedMonths = 0;
+    for (var entry : events.entrySet()) {
+      LocalDate date = entry.getKey();
+      Event event = entry.getValue();
+      if (balance.signum() <= 0) {
+        for (var item : event.dated) results.add(result(item, ZERO, ZERO));
+        continue;
+      }
+      LocalDate periodStart = loan.balanceDate().plusMonths(period - 1);
+      LocalDate periodEnd = loan.balanceDate().plusMonths(period);
+      long days = java.time.temporal.ChronoUnit.DAYS.between(previous, date);
+      long periodDays = java.time.temporal.ChronoUnit.DAYS.between(periodStart, periodEnd);
+      accrued =
+          accrued.add(
+              balance
+                  .multiply(rate, MC)
+                  .multiply(BigDecimal.valueOf(days), MC)
+                  .divide(BigDecimal.valueOf(periodDays), MC));
+      previous = date;
+      BigDecimal opening = balance, interest = ZERO, principal = ZERO, regular = ZERO;
+      if (event.regularNumber > 0) {
+        // Match monthly statements: charge the monthly rate on principal remaining
+        // after extras posted before this due date. Do not prorate regular interest by day.
+        interest = cents(balance.multiply(rate, MC));
+        accrued = BigDecimal.ZERO;
+        regular =
+            loan.paymentMode() == PaymentMode.TERM && event.regularNumber == loan.remainingMonths()
+                ? balance.add(interest)
+                : payment.min(balance.add(interest));
+        principal = regular.subtract(interest);
+        balance = balance.subtract(principal);
+        period++;
+      }
+      BigDecimal extra = cents(event.monthly).min(balance);
+      balance = balance.subtract(extra);
+      String month = YearMonth.from(date).toString();
+      for (var item : event.dated) {
+        BigDecimal available = balance;
+        if (overrides.containsKey(month))
+          available =
+              available.min(
+                  overrides
+                      .get(month)
+                      .subtract(monthlyParts.get(month))
+                      .subtract(usedDated.getOrDefault(month, ZERO))
+                      .max(ZERO));
+        BigDecimal applied = cents(item.amount()).min(available);
+        usedDated.merge(month, applied, BigDecimal::add);
         balance = balance.subtract(applied);
         extra = extra.add(applied);
-        results.add(
-            new OneTimePaymentResult(
-                item.id(),
-                item.date(),
-                date,
-                cents(item.amount()),
-                applied,
-                balance,
-                applied.signum() == 0
-                    ? PaymentStatus.NOT_APPLIED
-                    : applied.compareTo(item.amount()) < 0
-                        ? PaymentStatus.PARTIALLY_APPLIED
-                        : PaymentStatus.APPLIED));
+        results.add(result(item, applied, balance));
+      }
+      // An early principal payoff also settles interest accrued up to that date.
+      if (balance.signum() == 0 && event.regularNumber == 0) {
+        interest = cents(accrued);
+        regular = interest;
+        accrued = BigDecimal.ZERO;
       }
       interestTotal = interestTotal.add(interest);
       paid = paid.add(regular).add(extra);
       extras = extras.add(extra);
-      rows.add(
-          new Payment(
-              n,
-              date,
-              opening,
-              regular.add(extra),
-              interest,
-              principal,
-              extra,
-              balance,
-              interestTotal));
+      if (event.regularNumber > 0 || extra.signum() > 0 || overrides.containsKey(month)) {
+        rows.add(
+            new Payment(
+                event.regularNumber,
+                date,
+                opening,
+                regular.add(extra),
+                interest,
+                principal,
+                extra,
+                balance,
+                interestTotal));
+        payoff = date;
+        elapsedMonths =
+            Math.max(
+                1,
+                (int)
+                    java.time.temporal.ChronoUnit.MONTHS.between(
+                        YearMonth.from(loan.balanceDate()), YearMonth.from(date)));
+      }
     }
     if (balance.signum() > 0)
       throw new IllegalArgumentException(
           "This loan would take more than 50 years to repay at that monthly payment. Enter a higher"
               + " payment or a shorter remaining term.");
-    while (nextOneTime < oneTime.size()) {
-      var item = oneTime.get(nextOneTime++);
-      results.add(
-          new OneTimePaymentResult(
-              item.id(),
-              item.date(),
-              applicationDate(loan.balanceDate(), item.date()),
-              cents(item.amount()),
-              ZERO,
-              ZERO,
-              PaymentStatus.NOT_APPLIED));
-    }
-    return new Schedule(
-        rows.size(),
-        rows.isEmpty() ? loan.balanceDate() : rows.getLast().date(),
-        interestTotal,
-        paid,
-        extras,
-        List.copyOf(rows));
+    return new Schedule(elapsedMonths, payoff, interestTotal, paid, extras, List.copyOf(rows));
+  }
+
+  private static OneTimePaymentResult result(
+      OneTimePayment item, BigDecimal applied, BigDecimal balance) {
+    return new OneTimePaymentResult(
+        item.id(),
+        item.date(),
+        item.date(),
+        cents(item.amount()),
+        applied,
+        balance,
+        applied.signum() == 0
+            ? PaymentStatus.NOT_APPLIED
+            : applied.compareTo(item.amount()) < 0
+                ? PaymentStatus.PARTIALLY_APPLIED
+                : PaymentStatus.APPLIED);
   }
 
   public static BigDecimal monthlyRate(Loan loan) {
@@ -220,20 +317,18 @@ public final class MortgageCalculator {
         loan == null ? scenario.oneTimePayments() : oneTimePayments(loan, scenario),
         scenario.escrowEntries().stream()
             .sorted(Comparator.comparing(EscrowChange::month))
+            .toList(),
+        scenario.principalOverrides().stream()
+            .sorted(Comparator.comparing(PrincipalOverride::month))
             .toList());
   }
 
   public static LocalDate applicationDate(LocalDate balanceDate, LocalDate paymentDate) {
-    long months =
-        Math.max(
-            1,
-            java.time.temporal.ChronoUnit.MONTHS.between(
-                YearMonth.from(balanceDate), YearMonth.from(paymentDate)));
-    LocalDate due = balanceDate.plusMonths(months);
-    return due.isBefore(paymentDate) ? balanceDate.plusMonths(months + 1) : due;
+    return paymentDate;
   }
 
   public static void validate(Loan loan, Scenario scenario) {
+
     if (loan == null
         || scenario == null
         || loan.startDate() == null
@@ -267,6 +362,22 @@ public final class MortgageCalculator {
     amount(scenario.monthlyExtra(), false);
     amount(scenario.oneTimeExtra(), false);
     YearMonth next = YearMonth.from(loan.balanceDate().plusMonths(1));
+    if (scenario.principalOverrides().size() > 600)
+      throw new IllegalArgumentException("Use at most 600 monthly extra-principal totals.");
+    var overrideMonths = new HashSet<String>();
+    for (var entry : scenario.principalOverrides()) {
+      if (entry == null
+          || entry.month() == null
+          || !entry.month().matches("\\d{4}-\\d{2}")
+          || !overrideMonths.add(entry.month()))
+        throw new IllegalArgumentException(
+            "Choose a unique valid month for each extra-principal total.");
+      amount(entry.amount(), false);
+      checkMonth(entry.month(), BigDecimal.ONE, YearMonth.from(loan.balanceDate()));
+      if (!YearMonth.parse(entry.month()).atEndOfMonth().isAfter(loan.balanceDate()))
+        throw new IllegalArgumentException(
+            "Monthly extra totals must apply after the balance snapshot.");
+    }
     checkMonth(scenario.extraStartMonth(), scenario.monthlyExtra(), next);
     checkMonth(scenario.oneTimeMonth(), scenario.oneTimeExtra(), next);
     if (scenario.oneTimePayments().size() + (scenario.oneTimeExtra().signum() > 0 ? 1 : 0) > 500)
@@ -278,7 +389,8 @@ public final class MortgageCalculator {
         throw new IllegalArgumentException("Each one-time payment must have a unique ID.");
       checkDate(item.date());
       amount(item.amount(), true);
-      if (!item.date().isAfter(loan.balanceDate())
+      if (item.date().isBefore(loan.balanceDate())
+          || item.date().equals(loan.balanceDate())
           || item.date().isAfter(loan.balanceDate().plusMonths(600)))
         throw new IllegalArgumentException(
             "One-time payment dates must be after the balance date and within the next 50 years."

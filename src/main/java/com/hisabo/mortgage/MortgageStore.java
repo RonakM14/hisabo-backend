@@ -36,7 +36,7 @@ public final class MortgageStore {
       factory.setExpandEntityReferences(false);
       Element root = factory.newDocumentBuilder().parse(in).getDocumentElement();
       if (!root.getTagName().equals("mortgage")
-          || !Set.of("1", "2", "3", "4").contains(root.getAttribute("schemaVersion"))
+          || !Set.of("1", "2", "3", "4", "5").contains(root.getAttribute("schemaVersion"))
           || !root.getAttribute("currency").equals("USD"))
         throw new IOException("Invalid mortgage file");
       long revision = Long.parseLong(root.getAttribute("revision"));
@@ -78,7 +78,7 @@ public final class MortgageStore {
         throw new IOException("Missing one-time payment list");
       var escrow = new ArrayList<EscrowChange>();
       var escrowContainers = e.getElementsByTagName("escrowChanges");
-      if (Set.of("3", "4").contains(root.getAttribute("schemaVersion"))
+      if (Set.of("3", "4", "5").contains(root.getAttribute("schemaVersion"))
           && escrowContainers.getLength() != 1) throw new IOException("Missing escrow schedule");
       if (escrowContainers.getLength() > 1) throw new IOException("Duplicate escrow schedule");
       var escrowNodes = e.getElementsByTagName("escrowChange");
@@ -91,6 +91,15 @@ public final class MortgageStore {
                 EscrowScope.valueOf(item.getAttribute("scope"))));
       }
       MortgageEscrow.validate(escrow);
+      var overrides = new ArrayList<PrincipalOverride>();
+      int containers = e.getElementsByTagName("extraPrincipalOverrides").getLength();
+      if (containers > 1 || (root.getAttribute("schemaVersion").equals("5") && containers != 1))
+        throw new IOException("Missing or duplicate monthly principal overrides");
+      var overrideNodes = e.getElementsByTagName("principalOverride");
+      for (int i = 0; i < overrideNodes.getLength(); i++) {
+        Element item = (Element) overrideNodes.item(i);
+        overrides.add(new PrincipalOverride(item.getAttribute("month"), decimal(item, "amount")));
+      }
       Scenario scenario =
           new Scenario(
               decimal(e, "monthlyExtra"),
@@ -98,7 +107,8 @@ public final class MortgageStore {
               legacy ? decimal(e, "oneTimeExtra") : BigDecimal.ZERO,
               legacy ? optional(e, "oneTimeMonth") : null,
               oneTimePayments,
-              escrow);
+              escrow,
+              overrides);
       var expenses = new ArrayList<Improvement>();
       var ids = new HashSet<UUID>();
       var nodes = root.getElementsByTagName("improvement");
@@ -121,7 +131,8 @@ public final class MortgageStore {
           && (scenario.monthlyExtra().signum() != 0
               || scenario.oneTimeExtra().signum() != 0
               || !scenario.oneTimePayments().isEmpty()
-              || !scenario.escrowEntries().isEmpty()))
+              || !scenario.escrowEntries().isEmpty()
+              || !scenario.principalOverrides().isEmpty()))
         throw new IOException("Scenario has no loan");
       HomeSale homeSale = null;
       var saleNodes = root.getElementsByTagName("homeSale");
@@ -143,12 +154,14 @@ public final class MortgageStore {
                 decimal(sale, "taxReserve"));
         HomeSaleCalculator.validate(homeSale);
       }
-      return new Plan(
-          revision,
-          loan,
-          MortgageCalculator.canonicalScenario(loan, scenario),
-          List.copyOf(expenses),
-          homeSale);
+      var plan =
+          new Plan(
+              revision,
+              loan,
+              MortgageCalculator.canonicalScenario(loan, scenario),
+              List.copyOf(expenses),
+              homeSale);
+      return plan;
     } catch (Exception e) {
       throw new StorageException(
           "The mortgage XML could not be read. The original is preserved; check it or restore its"
@@ -165,7 +178,7 @@ public final class MortgageStore {
       var document = DocumentBuilderFactory.newInstance().newDocumentBuilder().newDocument();
       Element root = document.createElement("mortgage");
       document.appendChild(root);
-      root.setAttribute("schemaVersion", "4");
+      root.setAttribute("schemaVersion", "5");
       root.setAttribute("revision", Long.toString(plan.revision()));
       root.setAttribute("currency", "USD");
       if (plan.loan() != null) {
@@ -205,6 +218,11 @@ public final class MortgageStore {
       for (EscrowChange item : s.escrowEntries()) {
         Element e = child(document, escrow, "escrowChange");
         attributes(e, "month", item.month(), "amount", item.amount(), "scope", item.scope());
+      }
+      Element overrides = child(document, scenario, "extraPrincipalOverrides");
+      for (PrincipalOverride item : s.principalOverrides()) {
+        Element e = child(document, overrides, "principalOverride");
+        attributes(e, "month", item.month(), "amount", item.amount());
       }
       if (plan.homeSale() != null) {
         var sale = plan.homeSale();
@@ -291,6 +309,10 @@ public final class MortgageStore {
           "Enter a project and description without control characters, up to "
               + max
               + " characters.");
+  }
+
+  private static BigDecimal optionalDecimal(Element e, String key) {
+    return e.hasAttribute(key) ? decimal(e, key) : null;
   }
 
   private static BigDecimal decimal(Element e, String key) {

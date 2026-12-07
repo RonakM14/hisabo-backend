@@ -43,6 +43,7 @@ public class ProfileService {
       long revision,
       boolean demo,
       List<Month> months,
+      List<Transaction> deletedTransactions,
       WorkbookInfo workbook,
       BudgetCategories.Catalog categories) {}
 
@@ -104,6 +105,40 @@ public class ProfileService {
         });
   }
 
+  public Profile createDemo() {
+    return locked(
+        () -> {
+          Properties catalog = catalog();
+          String name = "Test / Demo";
+          int suffix = 2;
+          while (catalog.containsValue(name)) name = "Test / Demo " + suffix++;
+          String id = UUID.randomUUID().toString();
+          LocalDate today = LocalDate.now();
+          Path dir = directory(id);
+          try {
+            Files.createDirectories(dir);
+            XmlLedgerStore store = store(id);
+            store.seedIfEmpty(SampleProfileData.ledger(today));
+            // A completed prior year makes year comparisons useful even in January.
+            store.seedIfEmpty(SampleProfileData.ledger(today.withDayOfYear(1).minusDays(1)));
+            var mapper = new tools.jackson.databind.ObjectMapper();
+            Files.write(
+                dir.resolve("planning.json"),
+                mapper.writeValueAsBytes(SampleProfileData.planning(today)));
+            new MortgageStore().write(dir, SampleProfileData.mortgage(today));
+            catalog.setProperty(id, name);
+            saveCatalog(catalog);
+            String warning = export(id, name, store.read(today.getYear())).warning();
+            export(id, name, store.read(today.getYear() - 1));
+            String mortgageWarning = exportMortgage(id, name, null);
+            if (mortgageWarning != null) warning = mortgageWarning;
+            return new Profile(id, name, warning, Template.MORTGAGE);
+          } catch (IOException e) {
+            throw new StorageException("Could not create the sample profile.", e);
+          }
+        });
+  }
+
   public Profile rename(String id, String input) {
     return locked(
         () -> {
@@ -137,6 +172,80 @@ public class ProfileService {
           }
           return new Profile(id, name, warning, template(id));
         });
+  }
+
+  /** Recoverable deletion: revoke access while retaining every original profile file. */
+  public List<Profile> deleteProfile(String id, String expectedName) {
+    return locked(
+        () -> {
+          Properties active = catalog();
+          String name = requireProfile(active, id);
+          if (id.equals("default"))
+            throw new IllegalArgumentException(
+                "The default profile is kept as your fallback workspace and cannot be deleted.");
+          if (!name.equals(expectedName))
+            throw new ConflictException(
+                "This profile was renamed. Refresh the list before deleting it.");
+          Properties deleted = deletedCatalog();
+          deleted.setProperty(id, name);
+          saveProperties(deleted, "deleted-profiles.properties");
+          active.remove(id);
+          saveCatalog(active);
+          return profileList(active);
+        });
+  }
+
+  public List<Profile> deletedProfiles() {
+    return locked(
+        () -> {
+          var active = catalog();
+          var deleted = deletedCatalog();
+          active.stringPropertyNames().forEach(deleted::remove);
+          return profileList(deleted);
+        });
+  }
+
+  public Profile restoreProfile(String id) {
+    return locked(
+        () -> {
+          var active = catalog();
+          if (active.containsKey(id))
+            throw new ConflictException(
+                "This profile is already active. Refresh the profile list.");
+          var deleted = deletedCatalog();
+          String name = requireProfile(deleted, id);
+          validateName(name, active, null);
+          active.setProperty(id, name);
+          saveCatalog(active);
+          return new Profile(id, name, null, template(id));
+        });
+  }
+
+  private List<Profile> profileList(Properties entries) {
+    return entries.stringPropertyNames().stream()
+        .map(id -> new Profile(id, entries.getProperty(id), null, template(id)))
+        .sorted(
+            Comparator.comparing((Profile p) -> !p.id().equals("default"))
+                .thenComparing(Profile::name, String.CASE_INSENSITIVE_ORDER))
+        .toList();
+  }
+
+  private Properties deletedCatalog() {
+    var properties = new Properties();
+    Path file = root.resolve("deleted-profiles.properties");
+    if (!Files.exists(file)) return properties;
+    try (var reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+      properties.load(reader);
+      for (String id : properties.stringPropertyNames()) {
+        if (!UUID.fromString(id).toString().equals(id))
+          throw new IOException("Invalid deleted profile ID");
+        validateName(properties.getProperty(id), new Properties(), null);
+      }
+      return properties;
+    } catch (IOException | IllegalArgumentException e) {
+      throw new StorageException(
+          "The deleted profile list could not be read. Its original file is preserved.", e);
+    }
   }
 
   public Map<String, Object> years(String id) {
@@ -183,6 +292,14 @@ public class ProfileService {
     return change(id, year, service -> service.delete(year, transaction, revision));
   }
 
+  public ProfileYear restoreTransaction(String id, int year, UUID transaction, long revision) {
+    return change(id, year, service -> service.restore(year, transaction, revision));
+  }
+
+  public ProfileYear reviewTransactions(String id, int year, ReviewInput input) {
+    return change(id, year, service -> service.review(year, input));
+  }
+
   public ProfileYear budgets(String id, int year, int month, BudgetInput input) {
     return change(id, year, service -> service.budgets(year, month, input));
   }
@@ -202,6 +319,7 @@ public class ProfileService {
               result.revision(),
               result.demo(),
               result.months(),
+              result.deletedTransactions(),
               workbook,
               categories);
         });
@@ -231,6 +349,7 @@ public class ProfileService {
               current.revision(),
               current.demo(),
               current.months(),
+              current.deletedTransactions(),
               new WorkbookInfo(excel.fileName(name, year), warning),
               categories);
         });
@@ -368,6 +487,10 @@ public class ProfileService {
   }
 
   private void saveCatalog(Properties catalog) {
+    saveProperties(catalog, "profiles.properties");
+  }
+
+  private void saveProperties(Properties catalog, String fileName) {
     Path temp = null;
     try {
       temp = Files.createTempFile(root, ".profiles-", ".tmp");
@@ -377,10 +500,9 @@ public class ProfileService {
       try (var channel = FileChannel.open(temp, WRITE)) {
         channel.force(true);
       }
-      Path target = root.resolve("profiles.properties");
+      Path target = root.resolve(fileName);
       if (Files.exists(target))
-        Files.copy(
-            target, root.resolve("profiles.properties.bak"), StandardCopyOption.REPLACE_EXISTING);
+        Files.copy(target, root.resolve(fileName + ".bak"), StandardCopyOption.REPLACE_EXISTING);
       Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
     } catch (IOException e) {
       throw new StorageException(

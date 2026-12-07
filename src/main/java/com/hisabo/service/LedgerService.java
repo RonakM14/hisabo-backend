@@ -60,7 +60,10 @@ public class LedgerService {
                       input.account(),
                       input.date(),
                       now,
-                      now));
+                      now,
+                      Objects.requireNonNullElse(input.notes(), ""),
+                      Objects.requireNonNullElse(input.tags(), ""),
+                      Boolean.TRUE.equals(input.reviewed())));
           return ledger;
         });
   }
@@ -93,7 +96,10 @@ public class LedgerService {
                       input.account(),
                       input.date(),
                       original.createdAt(),
-                      Instant.now()));
+                      Instant.now(),
+                      Objects.requireNonNullElse(input.notes(), original.notes()),
+                      Objects.requireNonNullElse(input.tags(), original.tags()),
+                      Objects.requireNonNullElse(input.reviewed(), original.reviewed())));
           return ledger;
         });
   }
@@ -103,10 +109,65 @@ public class LedgerService {
         year,
         revision,
         ledger -> {
-          boolean found = false;
-          for (Month m : ledger.months())
-            found = m.transactions().removeIf(t -> t.id().equals(id)) || found;
-          if (!found) throw new NotFoundException("Transaction not found.");
+          Transaction deleted =
+              ledger.months().stream()
+                  .flatMap(m -> m.transactions().stream())
+                  .filter(tx -> tx.id().equals(id))
+                  .findFirst()
+                  .orElseThrow(() -> new NotFoundException("Transaction not found."));
+          ledger.months().get(deleted.date().getMonthValue() - 1).transactions().remove(deleted);
+          ledger.deletedTransactions().add(deleted);
+          return ledger;
+        });
+  }
+
+  public Year restore(int year, UUID id, long revision) {
+    return store.update(
+        year,
+        revision,
+        ledger -> {
+          Transaction tx =
+              ledger.deletedTransactions().stream()
+                  .filter(item -> item.id().equals(id))
+                  .findFirst()
+                  .orElseThrow(() -> new NotFoundException("Deleted transaction not found."));
+          ledger.months().get(tx.date().getMonthValue() - 1).transactions().add(tx);
+          ledger.deletedTransactions().remove(tx);
+          return ledger;
+        });
+  }
+
+  public Year review(int year, ReviewInput input) {
+    return store.update(
+        year,
+        input.revision(),
+        ledger -> {
+          int found = 0;
+          for (Month month : ledger.months()) {
+            var entries = month.transactions();
+            for (int i = 0; i < entries.size(); i++) {
+              Transaction tx = entries.get(i);
+              if (!input.ids().contains(tx.id())) continue;
+              found++;
+              entries.set(
+                  i,
+                  new Transaction(
+                      tx.id(),
+                      tx.type(),
+                      tx.description(),
+                      tx.amount(),
+                      tx.category(),
+                      tx.account(),
+                      tx.date(),
+                      tx.createdAt(),
+                      Instant.now(),
+                      tx.notes(),
+                      tx.tags(),
+                      input.reviewed()));
+            }
+          }
+          if (found != input.ids().size())
+            throw new NotFoundException("One or more transactions could not be found.");
           return ledger;
         });
   }

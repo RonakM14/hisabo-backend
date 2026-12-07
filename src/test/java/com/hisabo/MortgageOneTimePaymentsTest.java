@@ -36,21 +36,21 @@ class MortgageOneTimePaymentsTest {
     var analysis =
         MortgageCalculator.analyze(
             loan("1000", "12", "200"), scenario(third, first, second), List.of());
-    assertEquals(n("19.96"), analysis.accelerated().interest());
-    assertEquals(n("1019.96"), analysis.accelerated().totalPaid());
+    assertEquals(n("16.89"), analysis.accelerated().interest());
+    assertEquals(n("1016.89"), analysis.accelerated().totalPaid());
     assertEquals(LocalDate.of(2026, 5, 31), analysis.accelerated().payoffDate());
     var impact = analysis.oneTimeImpact();
     assertEquals(n("350.00"), impact.applied());
-    assertEquals(n("11.16"), impact.interestSaved());
+    assertEquals(n("14.23"), impact.interestSaved());
     assertEquals(2, impact.monthsSaved());
     assertEquals(
         List.of(first.id(), second.id(), third.id()),
         impact.payments().stream().map(OneTimePaymentResult::id).toList());
-    assertEquals(n("710.00"), impact.payments().get(0).balanceAfter());
-    assertEquals(n("660.00"), impact.payments().get(1).balanceAfter());
-    assertEquals(n("266.60"), impact.payments().get(2).balanceAfter());
-    assertEquals(LocalDate.of(2026, 2, 28), impact.payments().get(0).applicationDate());
-    assertEquals(LocalDate.of(2026, 3, 31), impact.payments().get(2).applicationDate());
+    assertEquals(n("900.00"), impact.payments().get(0).balanceAfter());
+    assertEquals(n("659.00"), impact.payments().get(1).balanceAfter());
+    assertEquals(n("459.00"), impact.payments().get(2).balanceAfter());
+    assertEquals(LocalDate.of(2026, 2, 10), impact.payments().get(0).applicationDate());
+    assertEquals(LocalDate.of(2026, 3, 1), impact.payments().get(2).applicationDate());
     assertTrue(impact.payments().stream().allMatch(p -> p.status() == PaymentStatus.APPLIED));
   }
 
@@ -69,14 +69,14 @@ class MortgageOneTimePaymentsTest {
     var analysis = MortgageCalculator.analyze(loan("1000", "12", "500"), scenario, List.of());
     var impact = analysis.oneTimeImpact();
     assertEquals(n("1200.00"), impact.requested());
-    assertEquals(n("410.00"), impact.applied());
-    assertEquals(n("510.00"), analysis.accelerated().extraPrincipal());
-    assertEquals(n("1010.00"), analysis.accelerated().totalPaid());
-    assertEquals(n("4.10"), impact.interestSaved());
+    assertEquals(n("600.00"), impact.applied());
+    assertEquals(n("600.00"), analysis.accelerated().extraPrincipal());
+    assertEquals(n("1004.00"), analysis.accelerated().totalPaid());
+    assertEquals(n("10.10"), impact.interestSaved());
     assertEquals(1, impact.monthsSaved());
-    assertEquals(n("5.25"), analysis.interestSaved());
-    assertEquals(PaymentStatus.PARTIALLY_APPLIED, impact.payments().get(1).status());
-    assertEquals(n("310.00"), impact.payments().get(1).applied());
+    assertEquals(n("11.25"), analysis.interestSaved());
+    assertEquals(PaymentStatus.APPLIED, impact.payments().get(1).status());
+    assertEquals(n("500.00"), impact.payments().get(1).applied());
     assertEquals(PaymentStatus.NOT_APPLIED, impact.payments().get(2).status());
     assertEquals(n("0.00"), impact.payments().get(2).balanceAfter());
   }
@@ -87,13 +87,13 @@ class MortgageOneTimePaymentsTest {
         LocalDate.of(2028, 2, 29),
         MortgageCalculator.applicationDate(LocalDate.of(2028, 1, 31), LocalDate.of(2028, 2, 29)));
     assertEquals(
-        LocalDate.of(2028, 3, 31),
+        LocalDate.of(2028, 3, 1),
         MortgageCalculator.applicationDate(LocalDate.of(2028, 1, 31), LocalDate.of(2028, 3, 1)));
     assertEquals(
-        LocalDate.of(2027, 1, 15),
+        LocalDate.of(2026, 12, 16),
         MortgageCalculator.applicationDate(LocalDate.of(2026, 11, 15), LocalDate.of(2026, 12, 16)));
     assertEquals(
-        LocalDate.of(2026, 2, 15),
+        LocalDate.of(2026, 1, 16),
         MortgageCalculator.applicationDate(LocalDate.of(2026, 1, 15), LocalDate.of(2026, 1, 16)));
     var zero =
         MortgageCalculator.analyze(
@@ -166,10 +166,10 @@ class MortgageOneTimePaymentsTest {
           LocalDate.of(2026, 2, 10),
           sheet.getRow(5).getCell(0).getLocalDateTimeCellValue().toLocalDate());
       assertEquals(
-          LocalDate.of(2026, 2, 28),
+          LocalDate.of(2026, 2, 10),
           sheet.getRow(5).getCell(1).getLocalDateTimeCellValue().toLocalDate());
       assertEquals(100, sheet.getRow(5).getCell(3).getNumericCellValue());
-      assertEquals(710, sheet.getRow(5).getCell(4).getNumericCellValue());
+      assertEquals(900, sheet.getRow(5).getCell(4).getNumericCellValue());
       assertEquals(300, sheet.getRow(8).getCell(3).getNumericCellValue());
       assertEquals(
           saved.analysis().oneTimeImpact().interestSaved().doubleValue(),
@@ -194,7 +194,7 @@ class MortgageOneTimePaymentsTest {
     Path file = root.resolve("mortgage.xml");
     String xml =
         Files.readString(file)
-            .replace("schemaVersion=\"4\"", "schemaVersion=\"1\"")
+            .replace("schemaVersion=\"5\"", "schemaVersion=\"1\"")
             .replace(
                 "<scenario monthlyExtra=\"0\">",
                 "<scenario monthlyExtra=\"0\" oneTimeExtra=\"100\" oneTimeMonth=\"2026-02\">");
@@ -207,7 +207,7 @@ class MortgageOneTimePaymentsTest {
         MortgageCalculator.analyze(loan, migrated.scenario(), List.of()).accelerated());
     assertEquals(xml, Files.readString(file)); // Reading preserves the original XML until a save.
     store.write(root, migrated);
-    assertTrue(Files.readString(file).contains("schemaVersion=\"4\""));
+    assertTrue(Files.readString(file).contains("schemaVersion=\"5\""));
     assertEquals(migrated, store.read(root));
     assertEquals(xml, Files.readString(root.resolve("mortgage.xml.bak")));
   }

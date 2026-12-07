@@ -32,7 +32,11 @@ public class MortgageService {
           Plan saved = store.read(directory);
           return MortgageCalculator.analyze(
               input.loan(),
-              MortgageEscrow.preserveOmitted(input.scenario(), saved.scenario()),
+              MortgageEscrow.syncDatedChanges(
+                  saved.loan(),
+                  saved.scenario(),
+                  input.loan(),
+                  MortgageEscrow.preserveOmitted(input.scenario(), saved.scenario())),
               saved.improvements());
         });
   }
@@ -42,8 +46,12 @@ public class MortgageService {
         id,
         input.revision(),
         old -> {
-          Scenario scenario = MortgageEscrow.preserveOmitted(input.scenario(), old.scenario());
-          MortgageCalculator.analyze(input.loan(), scenario, old.improvements());
+          Scenario scenario =
+              MortgageEscrow.syncDatedChanges(
+                  old.loan(),
+                  old.scenario(),
+                  input.loan(),
+                  MortgageEscrow.preserveOmitted(input.scenario(), old.scenario()));
           return new Plan(
               old.revision() + 1,
               input.loan(),
@@ -135,6 +143,8 @@ public class MortgageService {
                 "This mortgage plan changed in another window. Reload the saved plan before trying"
                     + " again.");
           Plan next = action.apply(previous);
+          if (next.loan() != null)
+            MortgageCalculator.analyze(next.loan(), next.scenario(), next.improvements());
           store.write(directory, next);
           return view(directory, name, next);
         });
@@ -167,6 +177,8 @@ public class MortgageService {
         true,
         plan.homeSale(),
         HomeSaleCalculator.estimate(plan.homeSale(), plan.loan(), analysis),
+        true,
+        true,
         true);
   }
 }

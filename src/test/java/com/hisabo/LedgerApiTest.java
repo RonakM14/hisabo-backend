@@ -321,7 +321,7 @@ class LedgerApiTest {
     assertTrue(result.get("supportsDatedPayments").asBoolean());
     assertEquals(2, result.get("scenario").get("oneTimePayments").size());
     assertEquals(
-        "2026-02-28",
+        "2026-02-10",
         result
             .get("analysis")
             .get("oneTimeImpact")
@@ -420,6 +420,29 @@ class LedgerApiTest {
             .get("salePrice")
             .asDouble());
     assertEquals(404, request("PUT", "/profiles/missing/mortgage/home-sale", sale).statusCode());
+  }
+
+  @Test
+  void profileDeletionApiRemovesAccessAndRestoresTheOriginalProfile() throws Exception {
+    var mapper = new tools.jackson.databind.ObjectMapper();
+    var created =
+        request("POST", "/profiles", "{\"name\":\"Delete API check\",\"template\":\"MORTGAGE\"}");
+    assertEquals(200, created.statusCode());
+    var id = mapper.readTree(created.body()).get("id").asText();
+    String path = "/profiles/" + id;
+    assertEquals(409, request("DELETE", path, "{\"name\":\"Old name\"}").statusCode());
+    assertEquals(400, request("DELETE", path, "{\"name\":\"\"}").statusCode());
+    assertEquals(200, request("DELETE", path, "{\"name\":\"Delete API check\"}").statusCode());
+    assertEquals(404, request("GET", path + "/years/2026", null).statusCode());
+    assertEquals(404, request("GET", path + "/mortgage", null).statusCode());
+    assertTrue(request("GET", "/profiles/deleted", null).body().contains(id));
+    var restored = request("POST", path + "/restore", null);
+    assertEquals(200, restored.statusCode());
+    assertEquals(id, mapper.readTree(restored.body()).get("id").asText());
+    assertEquals(200, request("GET", path + "/years/2026", null).statusCode());
+    assertFalse(request("GET", "/profiles/deleted", null).body().contains(id));
+    assertEquals(
+        400, request("DELETE", "/profiles/default", "{\"name\":\"Personal\"}").statusCode());
   }
 
   @Test

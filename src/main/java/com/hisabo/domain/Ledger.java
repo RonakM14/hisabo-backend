@@ -47,7 +47,35 @@ public final class Ledger {
       Account account,
       LocalDate date,
       Instant createdAt,
-      Instant updatedAt) {}
+      Instant updatedAt,
+      String notes,
+      String tags,
+      boolean reviewed) {
+    public Transaction(
+        UUID id,
+        Type type,
+        String description,
+        BigDecimal amount,
+        String category,
+        Account account,
+        LocalDate date,
+        Instant createdAt,
+        Instant updatedAt) {
+      this(
+          id,
+          type,
+          description,
+          amount,
+          category,
+          account,
+          date,
+          createdAt,
+          updatedAt,
+          "",
+          "",
+          false);
+    }
+  }
 
   public enum BudgetOrigin {
     UNSET,
@@ -93,7 +121,22 @@ public final class Ledger {
     }
   }
 
-  public record Year(int year, String currency, long revision, boolean demo, List<Month> months) {}
+  public record Year(
+      int year,
+      String currency,
+      long revision,
+      boolean demo,
+      List<Month> months,
+      List<Transaction> deletedTransactions) {
+    public Year(int year, String currency, long revision, boolean demo, List<Month> months) {
+      this(year, currency, revision, demo, months, new ArrayList<>());
+    }
+  }
+
+  public record ReviewInput(
+      @NotNull @PositiveOrZero Long revision,
+      @NotEmpty @Size(max = 500) Set<@NotNull UUID> ids,
+      boolean reviewed) {}
 
   public record TransactionInput(
       @NotNull @PositiveOrZero Long revision,
@@ -106,7 +149,21 @@ public final class Ledger {
           BigDecimal amount,
       @NotNull String category,
       @NotNull Account account,
-      @NotNull LocalDate date) {}
+      @NotNull LocalDate date,
+      @Size(max = 1000) String notes,
+      @Size(max = 200) String tags,
+      Boolean reviewed) {
+    public TransactionInput(
+        Long revision,
+        Type type,
+        String description,
+        BigDecimal amount,
+        String category,
+        Account account,
+        LocalDate date) {
+      this(revision, type, description, amount, category, account, date, null, null, null);
+    }
+  }
 
   /** Negative expenses are refunds in the same category, not additional income. */
   public static void validateTransactionAmount(Type type, BigDecimal amount) {
