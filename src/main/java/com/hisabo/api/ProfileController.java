@@ -60,6 +60,15 @@ public class ProfileController {
     return profiles.restoreProfile(profileId);
   }
 
+  @GetMapping("/{profileId}/years/{year}/xml")
+  public ResponseEntity<byte[]> xml(@PathVariable String profileId, @PathVariable int year) {
+    return ResponseEntity.ok()
+        .cacheControl(CacheControl.noStore())
+        .contentType(MediaType.APPLICATION_XML)
+        .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=ledger-" + year + ".xml")
+        .body(profiles.xml(profileId, year));
+  }
+
   @GetMapping("/{profileId}/years")
   public Map<String, Object> years(@PathVariable String profileId) {
     return profiles.years(profileId);

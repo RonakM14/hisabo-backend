@@ -473,4 +473,27 @@ class LedgerApiTest {
       }
     }
   }
+
+  @Test
+  void annualXmlIsDownloadOnly() throws Exception {
+    var url = URI.create("http://127.0.0.1:" + port + "/api/profiles/default/years/2048/xml");
+    var client = HttpClient.newHttpClient();
+    var get = HttpRequest.newBuilder(url).GET().build();
+    var before = client.send(get, HttpResponse.BodyHandlers.ofString());
+    assertEquals(200, before.statusCode());
+    assertTrue(
+        before
+            .headers()
+            .firstValue("Content-Disposition")
+            .orElseThrow()
+            .contains("ledger-2048.xml"));
+    assertTrue(before.body().contains("<ledger"));
+    var upload =
+        HttpRequest.newBuilder(url)
+            .header("Content-Type", "application/xml")
+            .POST(HttpRequest.BodyPublishers.ofString(before.body()))
+            .build();
+    assertEquals(405, client.send(upload, HttpResponse.BodyHandlers.discarding()).statusCode());
+    assertEquals(before.body(), client.send(get, HttpResponse.BodyHandlers.ofString()).body());
+  }
 }

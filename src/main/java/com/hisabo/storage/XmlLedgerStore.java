@@ -134,16 +134,19 @@ public class XmlLedgerStore {
 
   private BudgetSeed precedingBudget(int year) throws IOException {
     List<Integer> previousYears;
-    try (var files = Files.list(directory)) {
-      previousYears =
-          files
-              .map(p -> p.getFileName().toString())
-              .filter(n -> n.matches("ledger-\\d{4}\\.xml"))
-              .map(n -> Integer.parseInt(n.substring(7, 11)))
-              .filter(y -> y >= 2000 && y < year)
-              .sorted(Comparator.reverseOrder())
-              .toList();
-    }
+    if (this instanceof PgLedgerStore)
+      previousYears = years().stream().filter(y -> y < year).toList();
+    else
+      try (var files = Files.list(directory)) {
+        previousYears =
+            files
+                .map(p -> p.getFileName().toString())
+                .filter(n -> n.matches("ledger-\\d{4}\\.xml"))
+                .map(n -> Integer.parseInt(n.substring(7, 11)))
+                .filter(y -> y >= 2000 && y < year)
+                .sorted(Comparator.reverseOrder())
+                .toList();
+      }
     for (int previousYear : previousYears) {
       Year ledger = readUnlocked(previousYear);
       for (int i = 11; i >= 0; i--) {
@@ -211,10 +214,19 @@ public class XmlLedgerStore {
         year.deletedTransactions());
   }
 
-  private Year readUnlocked(int year) {
+  protected Year readUnlocked(int year) {
     Path source = file(year);
     if (!Files.exists(source)) return Ledger.empty(year);
     try (InputStream stream = Files.newInputStream(source)) {
+      return decode(year, stream);
+    } catch (IOException ex) {
+      throw new StorageException("Cannot read annual ledger.", ex);
+    }
+  }
+
+  public static Year decode(int year, InputStream stream) {
+    checkYear(year);
+    try {
       DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
       factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
       factory.setFeature("http://xml.org/sax/features/external-general-entities", false);
@@ -222,6 +234,7 @@ public class XmlLedgerStore {
       factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
       factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
       factory.setXIncludeAware(false);
+      factory.setAttribute("jdk.xml.maxElementDepth", "16");
       factory.setExpandEntityReferences(false);
       Element root = factory.newDocumentBuilder().parse(stream).getDocumentElement();
       if (!root.getTagName().equals("ledger")
@@ -230,7 +243,8 @@ public class XmlLedgerStore {
           || !root.getAttribute("currency").equals("USD"))
         throw new IllegalArgumentException("Invalid ledger header");
       long revision = Long.parseLong(root.getAttribute("revision"));
-      if (revision < 0) throw new IllegalArgumentException("Invalid revision");
+      if (revision < 0 || revision == Long.MAX_VALUE)
+        throw new IllegalArgumentException("Invalid revision");
       List<Month> months = new ArrayList<>();
       List<Transaction> deleted = new ArrayList<>();
       Set<Integer> seenMonths = new HashSet<>();
@@ -253,7 +267,7 @@ public class XmlLedgerStore {
         for (Element tx : children(single(month, "transactions"), "transaction")) {
           UUID id = UUID.fromString(tx.getAttribute("id"));
           Type type = Type.valueOf(tx.getAttribute("type"));
-          BigDecimal transactionAmount = new BigDecimal(tx.getAttribute("amount"));
+          BigDecimal transactionAmount = decimal(tx.getAttribute("amount"));
           com.hisabo.domain.Ledger.validateTransactionAmount(type, transactionAmount);
           String category = tx.getAttribute("category");
           LocalDate date = LocalDate.parse(tx.getAttribute("date"));
@@ -318,8 +332,14 @@ public class XmlLedgerStore {
     }
   }
 
+  private static BigDecimal decimal(String value) {
+    if (!value.matches("-?[0-9]{1,8}(\\.[0-9]{1,2})?"))
+      throw new IllegalArgumentException("Invalid amount");
+    return new BigDecimal(value);
+  }
+
   private static BigDecimal budgetAmount(String value) {
-    BigDecimal n = new BigDecimal(value);
+    BigDecimal n = decimal(value);
     if (n.scale() > 2
         || n.compareTo(BigDecimal.ZERO) < 0
         || n.compareTo(new BigDecimal("10000000")) > 0)
@@ -327,8 +347,7 @@ public class XmlLedgerStore {
     return n.setScale(2);
   }
 
-  private void writeAtomic(Year year) throws IOException {
-    Path temp = Files.createTempFile(directory, ".ledger-", ".tmp");
+  public static byte[] encode(Year year) {
     try {
       var document = DocumentBuilderFactory.newInstance().newDocumentBuilder().newDocument();
       Element root = document.createElement("ledger");
@@ -412,9 +431,18 @@ public class XmlLedgerStore {
       transformer.setOutputProperty(OutputKeys.INDENT, "yes");
       transformer.setOutputProperty(OutputKeys.ENCODING, "UTF-8");
       transformer.setOutputProperty("{http://xml.apache.org/xslt}indent-amount", "2");
-      try (var out = Files.newOutputStream(temp)) {
-        transformer.transform(new DOMSource(document), new StreamResult(out));
-      }
+      var out = new ByteArrayOutputStream();
+      transformer.transform(new DOMSource(document), new StreamResult(out));
+      return out.toByteArray();
+    } catch (Exception e) {
+      throw new StorageException("Cannot generate XML.", e);
+    }
+  }
+
+  protected void writeAtomic(Year year) throws IOException {
+    Path temp = Files.createTempFile(directory, ".ledger-", ".tmp");
+    try {
+      Files.write(temp, encode(year));
       try (var channel = FileChannel.open(temp, WRITE)) {
         channel.force(true);
       }
