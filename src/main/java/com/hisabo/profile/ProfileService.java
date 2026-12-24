@@ -413,28 +413,6 @@ public class ProfileService {
         });
   }
 
-  public void importXml(String id, int year, byte[] bytes) {
-    Year parsed;
-    try {
-      parsed = XmlLedgerStore.decode(year, new ByteArrayInputStream(bytes));
-    } catch (StorageException e) {
-      throw new IllegalArgumentException("Invalid Hisabo XML. Check the selected year and file.");
-    }
-    locked(
-        () -> {
-          requireProfile(catalog(), id);
-          var categories = new BudgetCategories().read(directory(id));
-          try {
-            validateCategoryReferences(parsed, categories);
-            store(id).restoreEmpty(parsed);
-          } catch (StorageException e) {
-            throw new IllegalArgumentException(
-                "Restore failed. Check category definitions and prior-year budgets.");
-          }
-          return null;
-        });
-  }
-
   public Download download(String id, int year) {
     return locked(
         () -> {

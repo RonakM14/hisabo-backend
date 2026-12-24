@@ -439,32 +439,6 @@ public class XmlLedgerStore {
     }
   }
 
-  public Year restoreEmpty(Year source) {
-    checkYear(source.year());
-    return locked(
-        () -> {
-          var current = readUnlocked(source.year());
-          if (current.revision() != 0
-              || !current.deletedTransactions().isEmpty()
-              || current.months().stream()
-                  .anyMatch(
-                      m -> !m.transactions().isEmpty() || m.budgetOrigin() != BudgetOrigin.UNSET))
-            throw new ConflictException(
-                "This year already contains data. Restore into a new profile.");
-          var resolved = carryForward(source);
-          var restored =
-              new Year(
-                  source.year(),
-                  "USD",
-                  Math.max(1L, source.revision()),
-                  source.demo(),
-                  resolved.months(),
-                  source.deletedTransactions());
-          writeAtomic(restored);
-          return restored;
-        });
-  }
-
   protected void writeAtomic(Year year) throws IOException {
     Path temp = Files.createTempFile(directory, ".ledger-", ".tmp");
     try {

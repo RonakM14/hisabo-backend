@@ -47,13 +47,9 @@ class PgLedgerTest {
       assertThrows(XmlLedgerStore.ConflictException.class, () -> again.add("default", 2026, tx));
       assertTrue(b.year("default", 2026).months().getFirst().transactions().isEmpty());
       byte[] xml = again.xml("default", 2026);
-      b.importXml("default", 2026, xml);
-      assertEquals(saved.months(), b.year("default", 2026).months());
-      assertThrows(XmlLedgerStore.ConflictException.class, () -> b.importXml("default", 2026, xml));
-      assertThrows(IllegalArgumentException.class, () -> b.importXml("default", 2025, xml));
-      assertThrows(
-          IllegalArgumentException.class,
-          () -> b.importXml("default", 2026, "<!DOCTYPE ledger><ledger/>".getBytes()));
+      var exported = XmlLedgerStore.decode(2026, new java.io.ByteArrayInputStream(xml));
+      assertEquals(saved.months(), exported.months());
+      assertArrayEquals(xml, again.xml("default", 2026));
     } finally {
       a.cleanup();
       again.cleanup();

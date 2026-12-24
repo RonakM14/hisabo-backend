@@ -69,19 +69,6 @@ public class ProfileController {
         .body(profiles.xml(profileId, year));
   }
 
-  @PostMapping(value = "/{profileId}/years/{year}/xml", consumes = "application/xml")
-  public Map<String, Boolean> restoreXml(
-      @PathVariable String profileId,
-      @PathVariable int year,
-      jakarta.servlet.http.HttpServletRequest request)
-      throws java.io.IOException {
-    int max = 5 * 1024 * 1024;
-    byte[] bytes = request.getInputStream().readNBytes(max + 1);
-    if (bytes.length > max) throw new IllegalArgumentException("Maximum XML size is 5 MiB.");
-    profiles.importXml(profileId, year, bytes);
-    return Map.of("restored", true);
-  }
-
   @GetMapping("/{profileId}/years")
   public Map<String, Object> years(@PathVariable String profileId) {
     return profiles.years(profileId);
