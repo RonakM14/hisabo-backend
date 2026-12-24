@@ -9,7 +9,7 @@ import com.hisabo.mortgage.MortgageStore;
 import com.hisabo.mortgage.MortgageWorkbook;
 import com.hisabo.service.LedgerService;
 import com.hisabo.service.LedgerService.NotFoundException;
-import com.hisabo.storage.XmlLedgerStore;
+import com.hisabo.storage.*;
 import com.hisabo.storage.XmlLedgerStore.*;
 import java.io.*;
 import java.nio.channels.FileChannel;
@@ -55,6 +55,25 @@ public class ProfileService {
   // Shared by instances as well as threads; the OS lock coordinates separate Java processes.
   private static final Map<Path, ReentrantLock> MUTEXES = new ConcurrentHashMap<>();
   private final ReentrantLock mutex;
+
+  private PgWorkspace database;
+
+  public static ProfileService postgres(PgWorkspace db, ExcelLedgerWriter excel)
+      throws IOException {
+    Path dir = Files.createTempDirectory("hisabo-work-");
+    var service =
+        new ProfileService(dir.toString(), new PgLedgerStore(dir.toString(), "default", db), excel);
+    MUTEXES.remove(service.root);
+    service.database = db;
+    return service;
+  }
+
+  public void cleanup() throws IOException {
+    if (database == null) return;
+    try (var files = Files.walk(root)) {
+      for (Path file : files.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(file);
+    }
+  }
 
   public ProfileService(
       @Value("${ledger.data-dir}") String directory,
@@ -277,7 +296,7 @@ public class ProfileService {
   }
 
   public ProfileYear year(String id, int year) {
-    return change(id, year, service -> store(id).read(year));
+    return change(id, year, null);
   }
 
   public ProfileYear add(String id, int year, TransactionInput input) {
@@ -309,10 +328,25 @@ public class ProfileService {
         () -> {
           String name = requireProfile(catalog(), id);
           var categories = new BudgetCategories().read(directory(id));
-          validateCategoryReferences(store(id).read(year), categories);
-          Year result = action.apply(new LedgerService(store(id), categories));
+          Year current = store(id).read(year);
+          validateCategoryReferences(current, categories);
+          Year result =
+              action == null ? current : action.apply(new LedgerService(store(id), categories));
           validateCategoryReferences(result, categories);
-          WorkbookInfo workbook = export(id, name, result);
+          // A read of an unchanged local year should not rewrite a user's workbook.
+          String filename = excel.fileName(name, year);
+          Path workbookPath = directory(id).resolve("excel").resolve(filename);
+          boolean cached = action == null && database == null && Files.isRegularFile(workbookPath);
+          if (cached) {
+            var time = Files.getLastModifiedTime(workbookPath);
+            for (String input : List.of("ledger-" + year + ".xml", "budget-categories.xml")) {
+              Path file = directory(id).resolve(input);
+              if (Files.exists(file) && time.compareTo(Files.getLastModifiedTime(file)) < 0)
+                cached = false;
+            }
+          }
+          WorkbookInfo workbook =
+              cached ? new WorkbookInfo(filename, null) : export(id, name, result);
           return new ProfileYear(
               result.year(),
               result.currency(),
@@ -371,6 +405,36 @@ public class ProfileService {
     }
   }
 
+  public byte[] xml(String id, int year) {
+    return locked(
+        () -> {
+          requireProfile(catalog(), id);
+          return XmlLedgerStore.encode(store(id).read(year));
+        });
+  }
+
+  public void importXml(String id, int year, byte[] bytes) {
+    Year parsed;
+    try {
+      parsed = XmlLedgerStore.decode(year, new ByteArrayInputStream(bytes));
+    } catch (StorageException e) {
+      throw new IllegalArgumentException("Invalid Hisabo XML. Check the selected year and file.");
+    }
+    locked(
+        () -> {
+          requireProfile(catalog(), id);
+          var categories = new BudgetCategories().read(directory(id));
+          try {
+            validateCategoryReferences(parsed, categories);
+            store(id).restoreEmpty(parsed);
+          } catch (StorageException e) {
+            throw new IllegalArgumentException(
+                "Restore failed. Check category definitions and prior-year budgets.");
+          }
+          return null;
+        });
+  }
+
   public Download download(String id, int year) {
     return locked(
         () -> {
@@ -391,6 +455,7 @@ public class ProfileService {
   }
 
   private WorkbookInfo export(String id, String name, Year year) {
+    if (database != null) return new WorkbookInfo(excel.fileName(name, year.year()), null);
     String warning = null;
     try {
       excel.write(
@@ -440,7 +505,12 @@ public class ProfileService {
   }
 
   private XmlLedgerStore store(String id) {
-    return stores.computeIfAbsent(id, key -> new XmlLedgerStore(directory(key).toString()));
+    return stores.computeIfAbsent(
+        id,
+        key ->
+            database == null
+                ? new XmlLedgerStore(directory(key).toString())
+                : new PgLedgerStore(directory(key).toString(), key, database));
   }
 
   private static String requireProfile(Properties catalog, String id) {
@@ -520,7 +590,7 @@ public class ProfileService {
     mutex.lock();
     try (var channel = FileChannel.open(root.resolve(".profiles.lock"), CREATE, WRITE);
         var lock = channel.lock()) {
-      return operation.get();
+      return database == null ? operation.get() : database.execute(root, operation::get);
     } catch (IOException e) {
       throw new StorageException("Could not access the profile workspace. Please try again.", e);
     } finally {

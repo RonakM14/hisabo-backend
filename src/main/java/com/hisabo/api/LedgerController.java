@@ -13,6 +13,9 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api")
 @Validated
 public class LedgerController {
+  @org.springframework.beans.factory.annotation.Value("${ledger.storage:xml}")
+  private String storage;
+
   private final ProfileService profiles;
 
   public LedgerController(ProfileService profiles) {
@@ -21,7 +24,13 @@ public class LedgerController {
 
   @GetMapping("/health")
   public Map<String, String> health() {
-    return Map.of("status", "UP", "application", "Hisabo", "storage", "annual-xml");
+    return Map.of(
+        "status",
+        "UP",
+        "application",
+        "Hisabo",
+        "storage",
+        "postgres".equals(storage) ? "postgres" : "annual-xml");
   }
 
   @GetMapping("/years")

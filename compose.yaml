@@ -11,6 +11,7 @@ services:
     volumes:
       - ledger:/var/lib/postgresql/data
       - ./db/check.sql:/check.sql:ro
+      - ./db/local-role.sql:/local-role.sql:ro
     healthcheck:
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "hisabo_owner", "-d", "hisabo_local"]
       interval: 2s
